@@ -15,7 +15,7 @@ root.innerHTML=`<style>
 @keyframes sm-motion{from{translate:0 0;rotate:0deg;scale:1}to{translate:0 var(--sm-y);rotate:var(--sm-r);scale:var(--sm-s)}}
 #${id} .crop{display:block;max-width:100%;max-height:38vh;width:auto;height:auto;margin:8px auto;touch-action:none;cursor:grab;border-radius:5px}
 #${id} .edit{padding:8px;border:1px solid #8885;border-radius:10px}
-</style><div class="inline-drawer"><div class="inline-drawer-toggle inline-drawer-header"><b>灵动头像 · 2.2</b><div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div></div>
+</style><div class="inline-drawer"><div class="inline-drawer-toggle inline-drawer-header"><b>灵动头像 · 2.3</b><div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div></div>
 <div class="inline-drawer-content" style="display:none"><div class="sm-body">
 <label>启用灵动头像<input type="checkbox" name="on"></label>
 <label>角色 Char<select name="char">${options}</select></label>
@@ -29,6 +29,12 @@ root.innerHTML=`<style>
 <label>对象<select name="who"><option value="char">角色</option><option value="user">自己</option></select></label>
 <label><img class="sm-preview" width="56" height="56" style="border-radius:12px;object-fit:cover"><small class="sm-state"></small></label>
 <div class="sm-body">
+<div class="edit"><b>这张头像的缓存</b><br>
+<small class="sm-count">正在读取…</small>
+<select class="sm-list" style="width:100%;margin:6px 0"></select>
+<div><button type="button" class="menu_button" data-act="preview">预览</button><button type="button" class="menu_button" data-act="use">使用此版</button><button type="button" class="menu_button" data-act="save">导出</button><button type="button" class="menu_button" data-act="del">删除此版</button></div>
+<video class="sm-sample" hidden muted playsinline controls preload="none" style="width:100%;max-height:30vh"></video>
+<small>生成或导入新视频时自动保留旧版。切换不收费。</small></div>
 <div class="edit"><b>发送预览</b>
 <div><button type="button" class="menu_button" data-act="pick">相册选图</button><button type="button" class="menu_button" data-act="original">用原头像</button><button type="button" class="menu_button" data-act="reset">重置裁剪</button></div>
 <input hidden style="display:none" type="file" class="pick" accept="image/jpeg,image/png,image/webp">
@@ -52,7 +58,7 @@ root.innerHTML=`<style>
 <small>动作提示词</small>
 <textarea rows="3" class="text_pole" maxlength="600">固定镜头，保持原画风、五官和构图，自然眨眼一次，轻微呼吸，发丝微动，最后回到初始姿势，无运镜无字幕。</textarea>
 <small>无声视频。仅确认生成时提交付费任务。由酒馆服务端提交、查询和下载。</small>
-<div><button type="button" class="menu_button" data-act="gen">生成新头像</button><button type="button" class="menu_button" data-act="resume">继续查询</button><button type="button" class="menu_button" data-act="save">导出视频</button><button type="button" class="menu_button" data-act="del">删除本地视频</button></div>
+<div><button type="button" class="menu_button" data-act="gen">生成新头像</button><button type="button" class="menu_button" data-act="resume">继续查询</button></div>
 <div><button type="button" class="menu_button" data-act="purge">清除任务记录</button><button type="button" class="menu_button" data-act="pause">停止查询</button><button type="button" class="menu_button" data-act="import">导入 MP4</button>
 <input type="file" accept="video/mp4,.mp4" class="sm-file" style="display:none">
 <a class="sm-url" target="_blank" rel="noopener noreferrer" style="display:none;text-decoration:underline">打开本次成片（可另存）</a></div>
@@ -69,6 +75,20 @@ const target=()=>imgs().reverse().find(i=>key(i).startsWith(cfg.who+'|'))
 const clips=new Map,seen=new Set,active=new Map
 let stopped=false,timer,busy=false,db
 // Reuse the original img so theme selectors, masks and pseudo-elements still apply.
+function blankFrame(data){
+ let lit=0,sum=0
+ for(let i=0;i<data.length;i+=4){
+  const y=(data[i]*3+data[i+1]*6+data[i+2])/10
+  sum+=y;if(y>22)lit++
+ }
+ return sum<8*data.length/4&&lit<.025*data.length/4
+}
+function repairFrames(frames){
+ const first=frames.find(Boolean)
+ if(!first)throw Error('没有解码出有效画面')
+ let last=first
+ return frames.map(frame=>{if(frame)last=frame;return last})
+}
 function packAnimation(frames,width,height,ms){
  const le=(x,n)=>Uint8Array.from({length:n},(_,i)=>(x>>>(8*i))&255)
  function chunk(name,...pieces){
@@ -105,15 +125,27 @@ async function animate(url){
   const scale=Math.min(1,480/Math.max(v.videoWidth,v.videoHeight))
   c.width=Math.round(v.videoWidth*scale);c.height=Math.round(v.videoHeight*scale)
   const ctx=c.getContext('2d',{alpha:false}),frames=[]
+  const probe=d.createElement('canvas')
+  probe.width=probe.height=32
+  const check=probe.getContext('2d',{willReadFrequently:true})
+  function capture(){
+   ctx.drawImage(v,0,0,c.width,c.height)
+   check.drawImage(c,0,0,32,32)
+   return !blankFrame(check.getImageData(0,0,32,32).data)
+  }
   for(let j=0;j<n;j++){
    if(stopped)throw Error()
-   if(j)await wait('seeked',()=>{v.currentTime=duration*j/n})
-   ctx.drawImage(v,0,0,c.width,c.height)
+   // Seek even for the first sample. Android may expose an empty surface on loadeddata.
+   await wait('seeked',()=>{v.currentTime=duration*(j+.5)/n})
+   if(!capture()){
+    await wait('seeked',()=>{v.currentTime=duration*(j+.75)/n})
+    if(!capture()){frames.push(null);continue}
+   }
    const b=await new Promise(ok=>c.toBlob(ok,'image/webp',.82))
    if(!b)throw Error('WebP 编码失败')
    frames.push(new Uint8Array(await b.arrayBuffer()))
   }
-  return packAnimation(frames,c.width,c.height,Math.round(duration*1000/n))
+  return packAnimation(repairFrames(frames),c.width,c.height,Math.round(duration*1000/n))
  }finally{v.removeAttribute('src');v.load()}
 }
 const rendered=new Map()
@@ -220,7 +252,7 @@ function refresh(){
  for(const i of all){if(!tracked.has(i))io.observe(i);else paint(i)}
  tracked=all
  const i=target(),pr=$('.sm-preview')
- syncCrop(i);pr.hidden=!i;if(i&&pr.src!==i.src)pr.src=i.src
+ syncCrop(i);listCache(i?key(i):'');pr.hidden=!i;if(i&&pr.src!==i.src)pr.src=i.src
  $('.sm-state').textContent=!i?'暂无对应消息':clips.has(key(i))?'本机已缓存':'尚未生成'
 }
 const selectModel=$('[name=model]'),fallback=selectModel.innerHTML
@@ -282,12 +314,109 @@ root.querySelectorAll('[name]').forEach(el=>{
 const observer=new w.MutationObserver(ms=>{if(ms.some(m=>m.type==='attributes'?m.target.matches('#chat .avatar img,.mes'): [...m.addedNodes,...m.removedNodes].some(n=>n.nodeType===1&&!n.matches('.sm-film')&&(n.matches('#chat,.mes,.avatar,img,#extensions_settings2,#extensions_settings')||n.querySelector('.mes,#extensions_settings2,#extensions_settings'))))){clearTimeout(timer);timer=setTimeout(refresh,80)}})
 observer.observe(d.body,{childList:true,subtree:true,attributes:true,attributeFilter:['src','is_user']})
 if(cfg.route==='helper'){cfg.route='direct';$('[name=route]').value='direct'}
+const gallery=$('.sm-list'),sample=$('.sm-sample')
+let galleryKey='',revision=0,previewURL='',dbReady=false
+const open=w.indexedDB.open(id,2)
 update()
-const open=w.indexedDB.open(id,1)
-open.onupgradeneeded=()=>open.result.createObjectStore('clips')
-open.onsuccess=()=>{db=open.result;if(stopped)return db.close();const req=db.transaction('clips').objectStore('clips').openCursor();req.onsuccess=()=>{if(stopped)return;const c=req.result;if(c){clips.set(c.key,w.URL.createObjectURL(c.value));c.continue()}else refresh()}}
-open.onerror=()=>status('本机缓存不可用')
-function store(k,b){return new Promise((yes,no)=>{const tx=db.transaction('clips','readwrite'),s=tx.objectStore('clips');if(b)s.put(b,k);else s.delete(k);tx.oncomplete=yes;tx.onabort=()=>no(Error('缓存写入失败'))})}
+open.onupgradeneeded=()=>{
+ const database=open.result
+ for(const name of ['clips','history'])if(!database.objectStoreNames.contains(name))database.createObjectStore(name)
+}
+open.onblocked=()=>status('请关闭其他旧版酒馆标签页，然后刷新以启用缓存列表。')
+open.onsuccess=()=>{
+ db=open.result
+ if(stopped)return db.close()
+ db.onversionchange=()=>db.close()
+ const req=db.transaction('clips').objectStore('clips').openCursor()
+ req.onsuccess=()=>{
+  if(stopped)return
+  const c=req.result
+  if(c){clips.set(c.key,w.URL.createObjectURL(c.value));c.continue()}
+  else{dbReady=true;refresh()}
+ }
+}
+open.onerror=()=>status('本机缓存不可用，请检查站点存储权限')
+function readCache(name,k,keys=false){
+ return new Promise((resolve,reject)=>{
+  const s=db.transaction(name).objectStore(name)
+  const r=keys?s.getAllKeys(w.IDBKeyRange.bound([k,0],[k,Number.MAX_SAFE_INTEGER])):s.get(k)
+  r.onsuccess=()=>resolve(r.result)
+  r.onerror=()=>reject(r.error)
+ })
+}
+function hideSample(){
+ sample.pause();sample.removeAttribute('src');sample.hidden=true
+ if(previewURL)URL.revokeObjectURL(previewURL)
+ previewURL=''
+}
+function listCache(k,force=false){
+ if(!dbReady||(!force&&galleryKey===k))return
+ galleryKey=k;const ticket=++revision
+ hideSample();gallery.replaceChildren()
+ $('.sm-count').textContent='暂无缓存'
+ if(!k)return
+ readCache('history',k,true).then(keys=>{
+  if(stopped||revision!==ticket)return
+  if(clips.has(k))gallery.add(new Option('当前使用的视频','current'))
+  for(const [,stamp] of keys.reverse()){
+   gallery.add(new Option('归档 · '+new Date(stamp).toLocaleString('zh-CN',{hour12:false}),String(stamp)))
+  }
+  $('.sm-count').textContent=gallery.length?'共 '+gallery.length+' 个版本 · 只保存在当前浏览器':'暂无缓存'
+ }).catch(()=>status('读取本机版本列表失败'))
+}
+gallery.onchange=()=>{revision++;hideSample()}
+function store(k,blob,action='add',stamp=0){
+ return new Promise((resolve,reject)=>{
+  const tx=db.transaction(['clips','history'],'readwrite')
+  const current=tx.objectStore('clips'),history=tx.objectStore('history')
+  const original=current.get(k)
+  const picked=action==='switch'?history.get([k,stamp]):null
+  let result=blob
+  tx.oncomplete=()=>resolve(result)
+  tx.onabort=()=>reject(Error(tx.error?.name==='QuotaExceededError'?'本机空间不足，原版本已保留。请先导出再清理。':'更新缓存失败，已保留原记录。'))
+  if(action==='deleteHistory'){history.delete([k,stamp]);return}
+  if(action==='deleteCurrent'){current.delete(k);return}
+  function commit(){
+   if(picked){
+    result=picked.result
+    if(!result){tx.abort();return}
+    history.delete([k,stamp])
+   }
+   if(original.result)history.add(original.result,[k,Date.now()])
+   current.put(result,k)
+  }
+  if(picked)picked.onsuccess=commit
+  else original.onsuccess=commit
+ })
+}
+async function galleryAction(op,k,who){
+ const choice=gallery.value,current=choice==='current',stamp=Number(choice),ticket=revision
+ if(!choice||galleryKey!==k)return status('请先选择一条缓存。')
+ const old=clips.get(k)
+ if(op==='del'){
+  if(!w.confirm('仅删除所选的这一个版本？删除后无法自动恢复。'))return
+  await store(k,null,current?'deleteCurrent':'deleteHistory',stamp)
+  if(current){clips.delete(k);if(old)release(old)}
+  refresh();listCache(target()?key(target()):'',true);status('已删除所选版本，其他缓存已保留。');return
+ }
+ if(op==='use'){
+  if(!current){
+   const b=await store(k,null,'switch',stamp)
+   clips.set(k,URL.createObjectURL(b));if(old)release(old)
+  }
+  cfg[who]='ai';$('[name='+who+']').value='ai';w.localStorage.setItem(id,JSON.stringify(cfg))
+  refresh();listCache(target()?key(target()):'',true);status('已应用。切换版本不调用 API。');return
+ }
+ const b=await readCache(current?'clips':'history',current?k:[k,stamp])
+ if(ticket!==revision||stopped)return
+ if(!b)throw Error('版本已变动，请刷新后重试')
+ if(op==='save'){
+  const a=d.createElement('a');a.href=URL.createObjectURL(b);a.download=who+'-'+choice+'.mp4';a.click()
+  setTimeout(()=>URL.revokeObjectURL(a.href),60000);return
+ }
+ hideSample();previewURL=URL.createObjectURL(b);sample.src=previewURL;sample.hidden=false;sample.muted=true
+ sample.play().catch(()=>status('点预览区域的播放键查看原片。'))
+}
 function normalizeEndpoint(raw){
  const u=new URL(raw.trim())
  if(/^(?:dashscope(?:-intl|-us)?|[a-z0-9-]+\.[a-z0-9-]+\.maas)\.aliyuncs\.com$/i.test(u.hostname)&&!u.port)
@@ -356,16 +485,16 @@ $('.sm-file').onchange=async e=>{
  const b=e.target.files[0];e.target.value=''
  if(!b||busy)return
  const i=target(),who=cfg.who
- if(!i||!db)return status('请先打开聊天并等待本机缓存就绪')
+ if(!i||!dbReady)return status('请先打开聊天并等待本机缓存就绪')
  const k=key(i),old=clips.get(k),p=id+'.pending.'+who
  busy=true
  try{
  if(await b.slice(4,8).text()!=='ftyp')throw Error('请选择 MP4 文件')
- if(!w.confirm('把视频应用到当前预览头像？如有旧缓存将覆盖。'))return
+ if(!w.confirm('把视频应用到当前预览头像？原视频会自动归档。'))return
  await store(k,b);clips.set(k,w.URL.createObjectURL(b));cfg[who]='ai';$('[name='+who+']').value='ai';w.localStorage.setItem(id,JSON.stringify(cfg))
  const job=JSON.parse(w.localStorage.getItem(p)||'null')
  if(job?.k===k&&w.confirm('是否同时解除这张头像的待查任务锁定？不会取消云端任务。'))unlock(p,job)
- refresh();if(old)release(old);status('已导入，可直接导出')
+ refresh();listCache(target()?key(target()):'',true);if(old)release(old);status('已导入，可直接导出')
  }catch(err){status(err.message)}finally{busy=false;showJob()}
 }
 function unlock(p,j){w.localStorage.setItem(p+'.last',JSON.stringify(j));w.localStorage.removeItem(p)}
@@ -420,14 +549,12 @@ root.onclick=async e=>{
  if(!Array.isArray(result.models))throw Error('返回内容不是百炼模型目录。')
  note.textContent='模型目录已连通。请点击加载模型。未提交视频任务，生成权限和视频下载未验证。'
  }catch(err){note.textContent=err.message}finally{busy=false}return}
- const i=target();if(!i||!db)return status('请先打开有对应楼层的聊天并等待缓存就绪')
+ const i=target();if(!i||!dbReady)return status('请先打开有对应楼层的聊天并等待缓存就绪')
  const k=key(i),old=clips.get(k),who=cfg.who
- if(!old&&['save','del'].includes(op))return status('尚无本机视频，请先点继续查询取回成片，或导入 MP4。')
- if(op==='save'){const a=d.createElement('a');a.href=old;a.download=who+'.mp4';a.click();return}
  busy=true
  try{
- if(op==='del'){if(!w.confirm('删除这个头像的本机视频？'))return;await store(k);clips.delete(k);status('已删除')}
- else{
+ if(['save','del','preview','use'].includes(op))return await galleryAction(op,k,who)
+ {
  const api=client()
  const pending=id+'.pending.'+who,job=readJob(pending)
  let b
@@ -448,7 +575,7 @@ root.onclick=async e=>{
  if(!ready||subject!==k)throw Error('头像变化，请重新核对预览')
  const imageData=preview.toDataURL('image/jpeg',.92)
  if(imageData.length>2500000)throw Error('图片太大，请缩小裁剪范围')
- if(!w.confirm('发送预览中的 '+preview.width+' × '+preview.height+' 图片和提示词至 '+api.base+'，'+price+'。'+(old?'成功后覆盖旧视频。':'')+'继续吗？'))return
+ if(!w.confirm('发送预览中的 '+preview.width+' × '+preview.height+' 图片和提示词至 '+api.base+'，'+price+'。'+(old?'成功后保留旧视频。':'')+'继续吗？'))return
  status('生成中，请保持页面打开，勿重复提交…')
  const parameters={resolution:api.model==='wan2.2-i2v-flash'?'480P':'720P',duration}
  if(api.model==='wan2.6-i2v-flash')parameters.audio=false
@@ -462,9 +589,9 @@ root.onclick=async e=>{
  await store(k,b);{if(!job&&op==='resume')w.localStorage.removeItem(pending+'.last');else w.localStorage.removeItem(pending)}if(stopped)return
  clips.set(k,w.URL.createObjectURL(b));cfg[who]='ai';$('[name='+who+']').value='ai';w.localStorage.setItem(id,JSON.stringify(cfg));status('已保存，已切换为 AI 动态')
  }
- refresh();if(old)release(old)
+ refresh();listCache(target()?key(target()):'',true);if(old)release(old)
  }catch(err){status(err.message)}finally{busy=false;showJob()}
 }
-const stop=()=>{stopped=true;checking?.abort();clearTimeout(timer);observer.disconnect();io.disconnect();tracked.forEach(clear);clips.forEach(release);d.removeEventListener('load',onImage,true);db?.close();root.remove();for(const k of ['t','s','r','y'])d.documentElement.style.removeProperty('--sm-'+k);if(w[id]===stop)delete w[id]}
+const stop=()=>{stopped=true;hideSample();checking?.abort();clearTimeout(timer);observer.disconnect();io.disconnect();tracked.forEach(clear);clips.forEach(release);d.removeEventListener('load',onImage,true);db?.close();root.remove();for(const k of ['t','s','r','y'])d.documentElement.style.removeProperty('--sm-'+k);if(w[id]===stop)delete w[id]}
 w[id]=stop;window.addEventListener('pagehide',e=>{if(!e.persisted)stop()},{once:true})
 })()
