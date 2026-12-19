@@ -13,9 +13,9 @@ root.innerHTML=`<style>
 #${id} summary{cursor:pointer;padding:6px 0}
 #chat .avatar img.sm-local{animation:sm-motion var(--sm-t) ease-in-out infinite alternate!important;transform-origin:50% 75%}
 @keyframes sm-motion{from{translate:0 0;rotate:0deg;scale:1}to{translate:0 var(--sm-y);rotate:var(--sm-r);scale:var(--sm-s)}}
-#chat .avatar.sm-holder{overflow:hidden}
-#chat .avatar video.sm-film{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;pointer-events:none;border-radius:inherit}
-</style><div class="inline-drawer"><div class="inline-drawer-toggle inline-drawer-header"><b>灵动头像 · 2.0</b><div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div></div>
+#${id} .crop{display:block;max-width:100%;max-height:38vh;width:auto;height:auto;margin:8px auto;touch-action:none;cursor:grab;border-radius:5px}
+#${id} .edit{padding:8px;border:1px solid #8885;border-radius:10px}
+</style><div class="inline-drawer"><div class="inline-drawer-toggle inline-drawer-header"><b>灵动头像 · 2.1</b><div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div></div>
 <div class="inline-drawer-content" style="display:none"><div class="sm-body">
 <label>启用灵动头像<input type="checkbox" name="on"></label>
 <label>角色 Char<select name="char">${options}</select></label>
@@ -29,6 +29,13 @@ root.innerHTML=`<style>
 <label>对象<select name="who"><option value="char">角色</option><option value="user">自己</option></select></label>
 <label><img class="sm-preview" width="56" height="56" style="border-radius:12px;object-fit:cover"><small class="sm-state"></small></label>
 <div class="sm-body">
+<div class="edit"><b>发送预览</b>
+<div><button type="button" class="menu_button" data-act="pick">相册选图</button><button type="button" class="menu_button" data-act="original">用原头像</button><button type="button" class="menu_button" data-act="reset">重置裁剪</button></div>
+<input hidden style="display:none" type="file" class="pick" accept="image/jpeg,image/png,image/webp">
+<label>构图<select class="ratio"><option value="0">原比例 · 全图</option><option value="0.75">竖版 3∶4</option><option value="0.5625">竖版 9∶16</option><option value="0.66666667">竖版 2∶3</option><option value="1">方形 1∶1</option><option value="1.77777778">横版 16∶9</option></select></label>
+<canvas class="crop" width="1" height="1"></canvas>
+<label>缩放<input class="zoom" type="range" min="1" max="5" step="0.01" value="1"></label>
+<small class="crop-note"></small><br><small>拖动画面调整位置。只上传预览区域，不改角色卡。切换对象将重置选图。</small></div>
 <b>API 配置</b>
 <label>连接方式<select name="route"><option value="direct">酒馆服务端 · 默认北京</option><option value="custom">酒馆服务端 · 工作空间</option></select></label>
 <div class="sm-direct">
@@ -60,23 +67,148 @@ const imgs=()=>[...d.querySelectorAll('#chat .mes[is_user]:not([is_system="true"
 const target=()=>imgs().reverse().find(i=>key(i).startsWith(cfg.who+'|'))
 const clips=new Map,seen=new Set,active=new Map
 let stopped=false,timer,busy=false,db
+// Reuse the original img so theme selectors, masks and pseudo-elements still apply.
+function packAnimation(frames,width,height,ms){
+ const le=(x,n)=>Uint8Array.from({length:n},(_,i)=>(x>>>(8*i))&255)
+ function chunk(name,...pieces){
+  const body=new Blob(pieces)
+  return new Blob([name,le(body.size,4),body,new Uint8Array(body.size%2)])
+ }
+ const size=(x,y)=>new Blob([le(x-1,3),le(y-1,3)])
+ const parts=[chunk('VP8X',le(2,4),size(width,height)),chunk('ANIM',new Uint8Array(6))]
+ for(const bytes of frames){
+  let bitmap
+  for(let p=12;p+8<=bytes.length;){
+   const n=new DataView(bytes.buffer,bytes.byteOffset+p+4,4).getUint32(0,true)
+   const name=String.fromCharCode(...bytes.slice(p,p+4))
+   if(name==='VP8 '||name==='VP8L'){bitmap=chunk(name,bytes.slice(p+8,p+8+n));break}
+   p+=8+n+n%2
+  }
+  if(!bitmap)throw Error('浏览器未能编码 WebP')
+  parts.push(chunk('ANMF',new Uint8Array(6),size(width,height),le(ms,3),le(2,1),bitmap))
+ }
+ return new Blob([chunk('RIFF','WEBP',...parts)],{type:'image/webp'})
+}
+async function animate(url){
+ const v=d.createElement('video'),c=d.createElement('canvas')
+ v.muted=true;v.playsInline=true;v.preload='auto'
+ const wait=(event,start)=>new Promise((resolve,reject)=>{
+  const timer=setTimeout(()=>end(false),15000)
+  function end(ok){clearTimeout(timer);v['on'+event]=v.onerror=null;ok?resolve():reject(Error('视频解码失败'))}
+  v['on'+event]=()=>end(true);v.onerror=()=>end(false);start()
+ })
+ try{
+  await wait('loadeddata',()=>{v.src=url;v.load()})
+  const duration=Math.min(15,v.duration),n=Math.min(90,Math.ceil(duration*12))
+  if(!n||!v.videoWidth)throw Error('无有效视频帧')
+  const scale=Math.min(1,480/Math.max(v.videoWidth,v.videoHeight))
+  c.width=Math.round(v.videoWidth*scale);c.height=Math.round(v.videoHeight*scale)
+  const ctx=c.getContext('2d',{alpha:false}),frames=[]
+  for(let j=0;j<n;j++){
+   if(stopped)throw Error()
+   if(j)await wait('seeked',()=>{v.currentTime=duration*j/n})
+   ctx.drawImage(v,0,0,c.width,c.height)
+   const b=await new Promise(ok=>c.toBlob(ok,'image/webp',.82))
+   if(!b)throw Error('WebP 编码失败')
+   frames.push(new Uint8Array(await b.arrayBuffer()))
+  }
+  return packAnimation(frames,c.width,c.height,Math.round(duration*1000/n))
+ }finally{v.removeAttribute('src');v.load()}
+}
+const rendered=new Map()
+function release(url){
+ const e=rendered.get(url)
+ if(e?.src)URL.revokeObjectURL(e.src)
+ rendered.delete(url);URL.revokeObjectURL(url)
+}
 function clear(i){
  i.classList.remove('sm-local')
- const v=active.get(i)
- if(v){v.remove();active.delete(i);const p=i.parentElement;if(p){p.classList.remove('sm-holder');if(p.dataset.smPosition){p.style.removeProperty('position');delete p.dataset.smPosition}}}
+ const e=active.get(i)
+ if(e){
+  if(e.content)i.style.setProperty('content',e.content,e.priority)
+  else i.style.removeProperty('content')
+  active.delete(i)
+ }
 }
 function paint(i){
+ if(!i.isConnected||!seen.has(i)){clear(i);return}
  const k=key(i),mode=cfg.on&&cfg[k.split('|')[0]],url=mode==='ai'&&clips.get(k)
- if(!seen.has(i)||!mode||mode==='off'){clear(i);return}
- if(url&&active.get(i)?.src===url)return
+ if(!mode||mode==='off'){clear(i);return}
+ if(url&&active.get(i)?.url===url)return
  clear(i)
  if(!url){i.classList.add('sm-local');return}
- const p=i.parentElement,v=d.createElement('video')
- if(w.getComputedStyle(p).position==='static'){p.style.position='relative';p.dataset.smPosition='1'}
- p.classList.add('sm-holder');v.className='sm-film';v.loop=v.muted=v.playsInline=true;v.src=url
- v.style.borderRadius=w.getComputedStyle(i).borderRadius
- active.set(i,v);p.append(v);v.play().catch(()=>{if(active.get(i)===v){clear(i);i.classList.add('sm-local');status('播放失败，已回退本地动态')}})
+ if(!rendered.has(url)){
+  const item={}
+  rendered.set(url,item)
+  animate(url).then(b=>{
+   if(stopped||rendered.get(url)!==item)return
+   item.src=URL.createObjectURL(b)
+   for(const img of seen)if(clips.get(key(img))===url)paint(img)
+  }).catch(err=>{if(!stopped&&rendered.has(url))status('本机动图转换失败，已保留原视频。'+err.message)})
+ }
+ const src=rendered.get(url)?.src
+ if(!src)return
+ active.set(i,{url,content:i.style.getPropertyValue('content'),priority:i.style.getPropertyPriority('content')})
+ i.style.setProperty('content','url("'+src+'")','important')
 }
+const preview=$('.crop'),ratio=$('.ratio'),zoom=$('.zoom')
+let subject='',chosen=null,focusX=.5,focusY=.5,drag=null,ready=false,serial=0
+function resetCrop(){
+ focusX=focusY=.5;zoom.value=1;drag=null;draw()
+}
+function cropRect(W,H,R,Z,x,y){
+ const sw=Math.min(W,H*R)/Z,sh=sw/R
+ return [(W-sw)*x,(H-sh)*y,sw,sh]
+}
+function draw(){
+ ready=false
+ const i=target(),pic=chosen||i,ctx=preview.getContext('2d',{alpha:false})
+ ctx.clearRect(0,0,preview.width,preview.height)
+ if(!i||key(i)!==subject||!pic?.naturalWidth){$('.crop-note').textContent='等待当前头像加载';return}
+ const W=pic.naturalWidth,H=pic.naturalHeight,R=Number(ratio.value)||W/H
+ const [sx,sy,sw,sh]=cropRect(W,H,R,Number(zoom.value),focusX,focusY)
+ const unit=Math.min(720/Math.min(R,1),1400/Math.max(R,1))
+ preview.width=Math.round(unit*R);preview.height=Math.round(unit)
+ ctx.fillStyle='white';ctx.fillRect(0,0,preview.width,preview.height)
+ ctx.drawImage(pic,sx,sy,sw,sh,0,0,preview.width,preview.height)
+ $('.crop-note').textContent=(chosen?'相册图片':'当前头像')+' · 实际发送 '+preview.width+' × '+preview.height+' · '+zoom.value+' 倍'
+ ready=true
+}
+function syncCrop(i){
+ const next=i?key(i):''
+ if(subject!==next){serial++;subject=next;chosen=null;ratio.value='0';resetCrop()}
+ else if(!ready&&i?.naturalWidth)draw()
+}
+d.addEventListener('load',onImage,true)
+function onImage(e){if(e.target.tagName==='IMG'&&e.target.closest('#chat .avatar')&&e.target===target())syncCrop(e.target)}
+$('.pick').onchange=async e=>{
+ const file=e.target.files[0];e.target.value=''
+ if(!file)return
+ const request=++serial,pic=new Image(),url=URL.createObjectURL(file)
+ try{
+  pic.src=url;await pic.decode()
+  if(request!==serial||!target()||key(target())!==subject)return
+  chosen=pic;ratio.value='0';resetCrop()
+ }catch{$('.crop-note').textContent='读取失败，请选择 JPG、PNG 或 WebP'}
+ finally{URL.revokeObjectURL(url)}
+}
+ratio.onchange=resetCrop;zoom.oninput=draw
+preview.onpointerdown=e=>{
+ if(!ready)return
+ const pic=chosen||target()
+ const [,,sw,sh]=cropRect(pic.naturalWidth,pic.naturalHeight,Number(ratio.value)||pic.naturalWidth/pic.naturalHeight,+zoom.value,0,0)
+ const rect=preview.getBoundingClientRect()
+ drag={x:e.clientX,y:e.clientY,fx:focusX,fy:focusY,dx:(pic.naturalWidth-sw)*rect.width/sw,dy:(pic.naturalHeight-sh)*rect.height/sh}
+ preview.setPointerCapture(e.pointerId)
+}
+preview.onpointermove=e=>{
+ if(!drag)return
+ const clamp=x=>Math.max(0,Math.min(1,x))
+ if(drag.dx>.01)focusX=clamp(drag.fx-(e.clientX-drag.x)/drag.dx)
+ if(drag.dy>.01)focusY=clamp(drag.fy-(e.clientY-drag.y)/drag.dy)
+ draw()
+}
+preview.onpointerup=preview.onpointercancel=preview.onlostpointercapture=()=>{drag=null}
 const io=new w.IntersectionObserver(es=>es.forEach(e=>{if(e.isIntersecting)seen.add(e.target);else seen.delete(e.target);paint(e.target)}))
 let tracked=new Set
 function refresh(){
@@ -87,7 +219,7 @@ function refresh(){
  for(const i of all){if(!tracked.has(i))io.observe(i);else paint(i)}
  tracked=all
  const i=target(),pr=$('.sm-preview')
- pr.hidden=!i;if(i&&pr.src!==i.src)pr.src=i.src
+ syncCrop(i);pr.hidden=!i;if(i&&pr.src!==i.src)pr.src=i.src
  $('.sm-state').textContent=!i?'暂无对应消息':clips.has(key(i))?'本机已缓存':'尚未生成'
 }
 const selectModel=$('[name=model]'),fallback=selectModel.innerHTML
@@ -226,12 +358,15 @@ $('.sm-file').onchange=async e=>{
  await store(k,b);clips.set(k,w.URL.createObjectURL(b));cfg[who]='ai';$('[name='+who+']').value='ai';w.localStorage.setItem(id,JSON.stringify(cfg))
  const job=JSON.parse(w.localStorage.getItem(p)||'null')
  if(job?.k===k&&w.confirm('是否同时解除这张头像的待查任务锁定？不会取消云端任务。'))unlock(p,job)
- refresh();if(old)w.URL.revokeObjectURL(old);status('已导入，可直接导出')
+ refresh();if(old)release(old);status('已导入，可直接导出')
  }catch(err){status(err.message)}finally{busy=false;showJob()}
 }
 function unlock(p,j){w.localStorage.setItem(p+'.last',JSON.stringify(j));w.localStorage.removeItem(p)}
 root.onclick=async e=>{
  const op=e.target.dataset.act;if(!op)return
+ if(op==='pick'){if(!target())return status('请先打开有对应头像的聊天');$('.pick').click();return}
+ if(op==='original'){serial++;chosen=null;ratio.value='0';resetCrop();return}
+ if(op==='reset'){resetCrop();return}
  if(op==='pause'){
  if(checking)checking.abort();else status('当前没有正在轮询的任务。')
  return
@@ -298,14 +433,14 @@ root.onclick=async e=>{
  }else{
  if((job||readJob(pending+'.last'))&&!w.confirm('旧任务可能已计费。继续会另建付费任务，不会取消旧任务。确认新建？'))return
  const price=api.base===official?((api.model==='wan2.2-i2v-flash')?'约 0.50 元':'约 0.75 元'):'按服务商价格计费'
- if(!w.confirm('将头像和提示词发送到 '+api.base+'，'+price+'。'+(old?'成功后覆盖旧视频。':'')+'继续吗？'))return
- const c=d.createElement('canvas');c.width=c.height=640
- const size=Math.min(i.naturalWidth,i.naturalHeight);if(!size)throw Error('头像尚未加载')
- c.getContext('2d').drawImage(i,(i.naturalWidth-size)/2,(i.naturalHeight-size)/2,size,size,0,0,640,640)
+ if(!ready||subject!==k)throw Error('头像变化，请重新核对预览')
+ const imageData=preview.toDataURL('image/jpeg',.92)
+ if(imageData.length>2500000)throw Error('图片太大，请缩小裁剪范围')
+ if(!w.confirm('发送预览中的 '+preview.width+' × '+preview.height+' 图片和提示词至 '+api.base+'，'+price+'。'+(old?'成功后覆盖旧视频。':'')+'继续吗？'))return
  status('生成中，请保持页面打开，勿重复提交…')
  const parameters={resolution:api.model==='wan2.2-i2v-flash'?'480P':'720P',duration:5}
  if(api.model==='wan2.6-i2v-flash')parameters.audio=false
- const out=await api.call('/services/aigc/video-generation/video-synthesis',{model:api.model,input:{img_url:c.toDataURL('image/jpeg',.94),prompt:$('textarea').value},parameters})
+ const out=await api.call('/services/aigc/video-generation/video-synthesis',{model:api.model,input:{img_url:imageData,prompt:$('textarea').value},parameters})
  const task=out.task_id
  if(!task)throw Error('未收到任务号，请先核对账单')
  if(job)w.localStorage.setItem(pending+'.last',JSON.stringify(job))
@@ -315,9 +450,9 @@ root.onclick=async e=>{
  await store(k,b);{if(!job&&op==='resume')w.localStorage.removeItem(pending+'.last');else w.localStorage.removeItem(pending)}if(stopped)return
  clips.set(k,w.URL.createObjectURL(b));cfg[who]='ai';$('[name='+who+']').value='ai';w.localStorage.setItem(id,JSON.stringify(cfg));status('已保存，已切换为 AI 动态')
  }
- refresh();if(old)w.URL.revokeObjectURL(old)
+ refresh();if(old)release(old)
  }catch(err){status(err.message)}finally{busy=false;showJob()}
 }
-const stop=()=>{stopped=true;checking?.abort();clearTimeout(timer);observer.disconnect();io.disconnect();tracked.forEach(clear);clips.forEach(u=>w.URL.revokeObjectURL(u));db?.close();root.remove();for(const k of ['t','s','r','y'])d.documentElement.style.removeProperty('--sm-'+k);if(w[id]===stop)delete w[id]}
+const stop=()=>{stopped=true;checking?.abort();clearTimeout(timer);observer.disconnect();io.disconnect();tracked.forEach(clear);clips.forEach(release);d.removeEventListener('load',onImage,true);db?.close();root.remove();for(const k of ['t','s','r','y'])d.documentElement.style.removeProperty('--sm-'+k);if(w[id]===stop)delete w[id]}
 w[id]=stop;window.addEventListener('pagehide',e=>{if(!e.persisted)stop()},{once:true})
 })()
