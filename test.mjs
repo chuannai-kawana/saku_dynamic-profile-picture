@@ -11,11 +11,11 @@ const call=async(body,user='user')=>{
  await handler({user:{profile:{handle:user}},body:{base,...body}},{set(){},status(c){code=c;return this},json(o){result=o},type(){return this},send(b){result=b}});
  return {code,result};
 };
-let submits=0;
+let expected=5,submits=0;
 global.fetch=async(url,opt)=>{
  if(String(url).startsWith('https://video.oss-cn-beijing.aliyuncs.com/')){assert(!opt.headers);return new Response('1234ftypmock')}
  assert.equal(opt.headers.Authorization,'Bearer '+token);
- if(opt.method==='POST'){submits++;assert.equal(opt.headers['X-DashScope-Async'],'enable');return Response.json({output:{task_id:'old'}})}
+ if(opt.method==='POST'){submits++;assert.equal(JSON.parse(opt.body).parameters.duration,expected);assert.equal(opt.headers['X-DashScope-Async'],'enable');return Response.json({output:{task_id:'old'}})}
  if(url.includes('/models?'))return Response.json({output:{models:[{model:'wan2.2-i2v-flash'}]}})
  return Response.json({output:{task_status:'SUCCEEDED',video_url:'https://video.oss-cn-beijing.aliyuncs.com/test'}})
 };
@@ -27,6 +27,11 @@ try{
  assert.equal(submits,0);
  assert.equal((await call({op:'call',path:'/services/aigc/video-generation/video-synthesis',payload:{model:'wan2.2-i2v-flash',input:{img_url:'data:image/jpeg;base64,YQ==',prompt:'test'}}})).code,200);
  assert.equal(submits,1);
+ const gen=(duration,model='wan2.6-i2v-flash')=>call({op:'call',path:'/services/aigc/video-generation/video-synthesis',payload:{model,parameters:{duration},input:{img_url:'data:image/jpeg;base64,YQ==',prompt:'test'}}});
+ for(expected=2;expected<=15;expected++)assert.equal((await gen(expected)).code,200);
+ for(const bad of [1,16,3.5,'9'])assert.equal((await gen(bad)).code,400);
+ assert.equal((await gen(10,'wan2.2-i2v-flash')).code,400);
+ assert.equal(submits,15);
  assert.equal((await call({op:'state',base:'https://example.net/api/v1'})).code,400);
  assert.equal((await call({op:'forget'})).result.saved,false);
  console.log('OK');

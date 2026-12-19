@@ -15,14 +15,14 @@ root.innerHTML=`<style>
 @keyframes sm-motion{from{translate:0 0;rotate:0deg;scale:1}to{translate:0 var(--sm-y);rotate:var(--sm-r);scale:var(--sm-s)}}
 #${id} .crop{display:block;max-width:100%;max-height:38vh;width:auto;height:auto;margin:8px auto;touch-action:none;cursor:grab;border-radius:5px}
 #${id} .edit{padding:8px;border:1px solid #8885;border-radius:10px}
-</style><div class="inline-drawer"><div class="inline-drawer-toggle inline-drawer-header"><b>灵动头像 · 2.1</b><div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div></div>
+</style><div class="inline-drawer"><div class="inline-drawer-toggle inline-drawer-header"><b>灵动头像 · 2.2</b><div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div></div>
 <div class="inline-drawer-content" style="display:none"><div class="sm-body">
 <label>启用灵动头像<input type="checkbox" name="on"></label>
 <label>角色 Char<select name="char">${options}</select></label>
 <label>自己 User<select name="user">${options}</select></label>
 <label>动作<select name="motion"><option value="mix">呼吸与轻摆</option><option value="breath">呼吸</option><option value="float">浮动</option><option value="tilt">轻摆</option></select></label>
 <label>幅度 <output></output><input name="amp" type="range" min="1" max="8"></label>
-<label>周期 <output></output><input name="period" type="range" min="2" max="10"></label>
+<label>本地周期 <output></output><input name="period" type="range" min="2" max="10"></label>
 <small>设置自动保存。本地动态只移动整张头像，不上传图片。关闭总开关即可恢复原图。</small>
 <details><summary>AI 动态与本机缓存</summary>
 <small>选取当前聊天中最后一条对应消息的头像。群聊请核对下方预览。仅点生成并确认后才上传这一张图。</small>
@@ -42,7 +42,8 @@ root.innerHTML=`<style>
 <small>百炼工作空间地址 · 可粘贴 DashScope 或 OpenAI 兼容地址</small>
 <input class="text_pole" name="endpoint" type="url" spellcheck="false" autocomplete="off">
 <button type="button" class="menu_button" data-act="load">加载模型</button><label>视频模型<select name="model"><option value="wan2.2-i2v-flash">万相 2.2 Flash · 480P</option><option value="wan2.6-i2v-flash">万相 2.6 Flash · 720P</option></select></label>
-<small>百炼的 OpenAI 地址会转换为同域 DashScope 地址。模型目录不代表已开通权限。</small>
+<label>生成时长<select name="seconds"><option value="2">2 秒</option><option value="3">3 秒</option><option value="4">4 秒</option><option value="5">5 秒</option><option value="6">6 秒</option><option value="7">7 秒</option><option value="8">8 秒</option><option value="9">9 秒</option><option value="10">10 秒</option><option value="11">11 秒</option><option value="12">12 秒</option><option value="13">13 秒</option><option value="14">14 秒</option><option value="15">15 秒</option></select></label>
+<small class="duration-info"></small><br><small>百炼的 OpenAI 地址会转换为同域 DashScope 地址。模型目录不代表已开通权限。</small>
 </div>
 <input class="text_pole" type="password" autocomplete="off" placeholder="API Key">
 <small>保存后由酒馆服务端按用户和地址保管。已保存时留空即可。</small>
@@ -50,7 +51,7 @@ root.innerHTML=`<style>
 <small class="sm-check"></small></div>
 <small>动作提示词</small>
 <textarea rows="3" class="text_pole" maxlength="600">固定镜头，保持原画风、五官和构图，自然眨眼一次，轻微呼吸，发丝微动，最后回到初始姿势，无运镜无字幕。</textarea>
-<small>无声 5 秒。仅确认生成时提交付费任务。由酒馆服务端提交、查询和下载。</small>
+<small>无声视频。仅确认生成时提交付费任务。由酒馆服务端提交、查询和下载。</small>
 <div><button type="button" class="menu_button" data-act="gen">生成新头像</button><button type="button" class="menu_button" data-act="resume">继续查询</button><button type="button" class="menu_button" data-act="save">导出视频</button><button type="button" class="menu_button" data-act="del">删除本地视频</button></div>
 <div><button type="button" class="menu_button" data-act="purge">清除任务记录</button><button type="button" class="menu_button" data-act="pause">停止查询</button><button type="button" class="menu_button" data-act="import">导入 MP4</button>
 <input type="file" accept="video/mp4,.mp4" class="sm-file" style="display:none">
@@ -59,7 +60,7 @@ root.innerHTML=`<style>
 const toggle=$('.inline-drawer-toggle')
 toggle.onclick=e=>{e.stopPropagation();const box=$('.inline-drawer-content'),show=box.style.display==='none';box.style.display=show?'block':'none';$('.inline-drawer-icon').style.transform=show?'rotate(180deg)':''}
 const official='https://dashscope.aliyuncs.com/api/v1'
-let cfg={route:'direct',endpoint:official,model:'wan2.2-i2v-flash',on:true,char:'local',user:'local',motion:'mix',amp:3,period:5,who:'char'}
+let cfg={seconds:5,route:'direct',endpoint:official,model:'wan2.2-i2v-flash',on:true,char:'local',user:'local',motion:'mix',amp:3,period:5,who:'char'}
 try{Object.assign(cfg,JSON.parse(w.localStorage.getItem(id)))}catch{}
 const status=t=>$('[role=status]').textContent=t
 const key=i=>{let u=new URL(i.src,d.baseURI);u.searchParams.delete('t');return (i.closest('.mes').getAttribute('is_user')==='true'?'user':'char')+'|'+u.href}
@@ -250,7 +251,13 @@ function showJob(){
  const p=id+'.pending.'+cfg.who,j=readJob(p)||readJob(p+'.last')
  $('.sm-job').textContent=j?'旧任务 '+j.task+' · 可继续查询或直接新建。':'当前对象无待查任务。'
 }
+function showDuration(){
+ const fixed=cfg.model==='wan2.2-i2v-flash',el=$('[name=seconds]')
+ el.disabled=fixed;el.value=fixed?'5':String(cfg.seconds)
+ $('.duration-info').textContent=fixed?'此模型固定 5 秒，切换 2.6 Flash 可选 2～15 秒。':'仅影响新视频，按秒计费。已有视频保持原时长。'
+}
 function update(){
+ showDuration()
  syncKey()
  showJob()
  $('.sm-url').style.display='none'
@@ -403,7 +410,7 @@ root.onclick=async e=>{
  if(!ids.length){note.textContent='目录未匹配已适配的型号。当前显示内置备选，未验证权限。';return}
  for(const opt of [...selectModel.options])if(!ids.includes(opt.value))opt.remove()
  selectModel.value=ids.includes(cfg.model)?cfg.model:ids[0]
- cfg.model=selectModel.value
+ cfg.model=selectModel.value;showDuration()
  w.localStorage.setItem(id,JSON.stringify(cfg))
  note.textContent='目录匹配 '+ids.length+' 款，已更新下拉列表。生成权限仍需平台开通。'
  }catch(err){note.textContent='加载失败，列表未更新。'+err.message}finally{busy=false}return}
@@ -432,13 +439,18 @@ root.onclick=async e=>{
  b=await poll(api,prev.task,pending)
  }else{
  if((job||readJob(pending+'.last'))&&!w.confirm('旧任务可能已计费。继续会另建付费任务，不会取消旧任务。确认新建？'))return
- const price=api.base===official?((api.model==='wan2.2-i2v-flash')?'约 0.50 元':'约 0.75 元'):'按服务商价格计费'
+ const duration=api.model==='wan2.2-i2v-flash'?5:Number(cfg.seconds)
+ if(duration!==5){
+ const state=await bridge({op:'state',base:api.base})
+ if(!state.variableDuration)throw Error('当前酒馆后端仍固定 5 秒，请更新服务端并重启。未提交生成。')
+ }
+ const price=duration+' 秒，预计 '+(duration*(api.model==='wan2.2-i2v-flash'?0.10:0.15)).toFixed(2)+' 元，以百炼账单为准'
  if(!ready||subject!==k)throw Error('头像变化，请重新核对预览')
  const imageData=preview.toDataURL('image/jpeg',.92)
  if(imageData.length>2500000)throw Error('图片太大，请缩小裁剪范围')
  if(!w.confirm('发送预览中的 '+preview.width+' × '+preview.height+' 图片和提示词至 '+api.base+'，'+price+'。'+(old?'成功后覆盖旧视频。':'')+'继续吗？'))return
  status('生成中，请保持页面打开，勿重复提交…')
- const parameters={resolution:api.model==='wan2.2-i2v-flash'?'480P':'720P',duration:5}
+ const parameters={resolution:api.model==='wan2.2-i2v-flash'?'480P':'720P',duration}
  if(api.model==='wan2.6-i2v-flash')parameters.audio=false
  const out=await api.call('/services/aigc/video-generation/video-synthesis',{model:api.model,input:{img_url:imageData,prompt:$('textarea').value},parameters})
  const task=out.task_id

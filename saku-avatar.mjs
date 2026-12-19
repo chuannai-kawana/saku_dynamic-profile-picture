@@ -21,7 +21,7 @@ export async function init(router){
    const dir=join(homedir(),'.saku-avatar'),file=join(dir,hash(JSON.stringify([process.cwd(),user,base])));
    if(op==='forget'){await rm(file,{force:true});return res.json({saved:false})}
    const saved=await readFile(file,'utf8').catch(e=>{if(e.code==='ENOENT')return '';throw e});
-   if(op==='state')return res.json({saved:Boolean(saved)});
+   if(op==='state')return res.json({saved:Boolean(saved),variableDuration:true});
    const key=token||saved;
    if(typeof key!=='string'||!/^sk-[a-zA-Z0-9._-]{6,256}$/.test(key))return fail('请填写有效的百炼密钥或先保存密钥');
    if(op==='remember'){
@@ -37,8 +37,10 @@ export async function init(router){
    if(path===submit){
     const {model,input}=payload||{},pic=input?.img_url,prompt=input?.prompt;
     if(!['wan2.2-i2v-flash','wan2.6-i2v-flash'].includes(model)||typeof pic!=='string'||pic.length>2500000||!/^data:image\/jpeg;base64,[a-zA-Z0-9+/=]+$/.test(pic)||typeof prompt!=='string'||prompt.length>600)return fail('模型、图片或提示词不符合要求');
+    const duration=payload?.parameters?.duration??5;
+    if(!Number.isInteger(duration)||duration<2||duration>15||(model==='wan2.2-i2v-flash'&&duration!==5))return fail('时长不符合模型要求');
     headers['Content-Type']='application/json';headers['X-DashScope-Async']='enable';
-    body=JSON.stringify({model,input:{img_url:pic,prompt},parameters:model==='wan2.2-i2v-flash'?{duration:5,resolution:'480P'}:{duration:5,resolution:'720P',audio:false}});
+    body=JSON.stringify({model,input:{img_url:pic,prompt},parameters:model==='wan2.2-i2v-flash'?{duration:5,resolution:'480P'}:{duration,resolution:'720P',audio:false}});
    }
    const r=await fetch(base+path,{method:body?'POST':'GET',headers,body,redirect:'error',signal:AbortSignal.timeout(55000)});
    const data=await r.json().catch(()=>null);
